@@ -1,0 +1,1644 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>잘피 현장 GPS 항적 트래커 (1,000㎡ 구역 판정)</title>
+
+  <!-- Google Font: Inter & Noto Sans KR -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+KR:wght@400;500;700;800&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet CSS & JS (with graceful offline fallback) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+
+    body {
+      font-family: 'Noto Sans KR', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #060b14;
+      color: #f8fafc;
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+
+    /* 고대비 해상/햇빛 시인성 튜닝 */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .glass-panel {
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    #map {
+      width: 100%;
+      height: 360px;
+      border-radius: 0.85rem;
+      position: relative;
+      z-index: 1;
+      background: #091526;
+    }
+
+    @media (min-width: 640px) {
+      #map {
+        height: 410px;
+      }
+    }
+
+    /* 오프라인/타일 로드 실패 시 캔버스 폴백 오버레이 */
+    #offline-canvas-fallback {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border-radius: 0.85rem;
+      z-index: 2;
+      display: none;
+    }
+
+    .leaflet-control-attribution {
+      font-size: 10px !important;
+      background: rgba(2, 6, 23, 0.75) !important;
+      color: #cbd5e1 !important;
+      border-radius: 6px 0 0 0 !important;
+    }
+
+    .leaflet-control-attribution a {
+      color: #38bdf8 !important;
+    }
+
+    .buoy-label-badge {
+      background: rgba(2, 6, 23, 0.88);
+      border: 1.5px solid #facc15;
+      color: #fef08a;
+      font-weight: 700;
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+    }
+
+    .zone-area-badge {
+      background: rgba(14, 116, 144, 0.92);
+      border: 1.5px solid #22d3ee;
+      color: #ecfeff;
+      font-weight: 800;
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 8px;
+      white-space: nowrap;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-10 selection:bg-cyan-400 selection:text-slate-950">
+  <!-- 상단 헤더 -->
+  <header class="sticky top-0 z-30 bg-slate-950/95 backdrop-blur border-b border-slate-800 px-3.5 py-3">
+    <div class="max-w-3xl mx-auto flex items-center justify-between gap-2">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="inline-block w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse"></span>
+          <h1 class="text-base sm:text-lg font-extrabold tracking-tight text-white">
+            잘피 현장 GPS 항적 트래커
+          </h1>
+        </div>
+        <p class="text-xs text-slate-400 mt-0.5 tabular-nums">
+          목표구역 25m × 40m (1,000.0㎡) · 부이 1~4 판정
+        </p>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <span id="recording-pill" class="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">
+          대기중
+        </span>
+        <button
+          id="btn-open-coord-modal"
+          type="button"
+          class="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-600 text-cyan-300 text-xs font-bold transition"
+          aria-label="부이 좌표 설정"
+        >
+          좌표설정
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-3xl mx-auto px-3.5 pt-3.5 space-y-3.5">
+    <!-- HTTPS / 위치권한 / 상태 안내 배너 -->
+    <div id="env-banner" class="rounded-2xl border border-amber-400/50 bg-amber-950/60 p-3 text-xs sm:text-sm text-amber-100 flex items-start justify-between gap-2.5">
+      <div id="env-banner-text" class="leading-relaxed">
+        모바일 브라우저(iOS Safari / Android Chrome)에서는 <strong>HTTPS</strong> 또는 <strong>localhost</strong> 환경에서 위치 권한을 허용해야 실시간 GPS가 작동합니다.
+      </div>
+      <button id="btn-dismiss-banner" type="button" class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-900/80 hover:bg-amber-800 text-amber-200 text-xs font-bold">
+        닫기
+      </button>
+    </div>
+
+    <!-- 토스트 / 메시지 알림 박스 (alert 대체) -->
+    <div id="toast-box" class="hidden rounded-2xl border px-3.5 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 transition">
+      <span id="toast-message"></span>
+      <button id="btn-close-toast" type="button" class="text-xs opacity-80 hover:opacity-100 font-bold">✕</button>
+    </div>
+
+    <!-- 1. 실시간 GPS 상태 & 구역 내/외 판정 카드 -->
+    <section class="glass-panel rounded-2xl p-3.5 sm:p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5">
+          <div id="zone-status-badge" class="px-3.5 py-2 rounded-xl font-extrabold text-sm sm:text-base bg-slate-800 text-slate-200 border border-slate-600">
+            GPS 수신 대기 중
+          </div>
+          <div>
+            <div id="gps-signal-label" class="text-xs font-semibold text-slate-400">위치 추적 시작 전</div>
+            <div id="gps-timestamp" class="text-[11px] text-slate-500 tabular-nums">수신 시각: --:--:--</div>
+          </div>
+        </div>
+
+        <button
+          id="btn-recenter-gps"
+          type="button"
+          class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 active:scale-95 text-white text-xs font-bold shadow transition"
+        >
+          내 위치 중심
+        </button>
+      </div>
+
+      <!-- GPS 수치 그리드 -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div class="bg-slate-900/95 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">위도 (Lat)</div>
+          <div id="gps-lat" class="text-sm sm:text-base font-bold text-white tabular-nums mt-0.5">--.------</div>
+        </div>
+        <div class="bg-slate-900/95 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">경도 (Lng)</div>
+          <div id="gps-lng" class="text-sm sm:text-base font-bold text-white tabular-nums mt-0.5">---.------</div>
+        </div>
+        <div class="bg-slate-900/95 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">GPS 정확도</div>
+          <div id="gps-acc" class="text-sm sm:text-base font-bold text-cyan-300 tabular-nums mt-0.5">±-- m</div>
+        </div>
+        <div class="bg-slate-900/95 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">이동 속도</div>
+          <div id="gps-spd" class="text-sm sm:text-base font-bold text-emerald-300 tabular-nums mt-0.5">-- m/s</div>
+        </div>
+      </div>
+
+      <!-- 부이 1~4 직선 거리 -->
+      <div>
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-xs font-bold text-slate-300">부이 1~4 직선 거리 (Haversine)</span>
+          <span id="nearest-buoy-text" class="text-xs font-semibold text-amber-300 tabular-nums">가장 가까운 부이: --</span>
+        </div>
+        <div id="buoy-distances-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+          <div class="bg-slate-900/80 border border-slate-800 rounded-xl px-2.5 py-2 flex items-center justify-between">
+            <span class="text-slate-300 font-semibold">부이1(SW)</span>
+            <span id="dist-b1" class="font-bold text-yellow-300">-- m</span>
+          </div>
+          <div class="bg-slate-900/80 border border-slate-800 rounded-xl px-2.5 py-2 flex items-center justify-between">
+            <span class="text-slate-300 font-semibold">부이2(NW)</span>
+            <span id="dist-b2" class="font-bold text-yellow-300">-- m</span>
+          </div>
+          <div class="bg-slate-900/80 border border-slate-800 rounded-xl px-2.5 py-2 flex items-center justify-between">
+            <span class="text-slate-300 font-semibold">부이3(NE)</span>
+            <span id="dist-b3" class="font-bold text-yellow-300">-- m</span>
+          </div>
+          <div class="bg-slate-900/80 border border-slate-800 rounded-xl px-2.5 py-2 flex items-center justify-between">
+            <span class="text-slate-300 font-semibold">부이4(SE)</span>
+            <span id="dist-b4" class="font-bold text-yellow-300">-- m</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. [스타트] / [엔드] 항적 기록 컨트롤 & 종료 요약 -->
+    <section class="glass-panel rounded-2xl p-3.5 sm:p-4 space-y-3">
+      <div class="grid grid-cols-2 gap-3">
+        <button
+          id="btn-start"
+          type="button"
+          class="py-4 px-4 rounded-2xl font-extrabold text-base sm:text-lg bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none text-slate-950 shadow-lg shadow-emerald-950/60 transition flex items-center justify-center gap-2"
+        >
+          <span>▶ 스타트</span>
+        </button>
+
+        <button
+          id="btn-end"
+          type="button"
+          disabled
+          class="py-4 px-4 rounded-2xl font-extrabold text-base sm:text-lg bg-rose-500 hover:bg-rose-400 active:scale-[0.98] disabled:opacity-35 disabled:pointer-events-none text-white shadow-lg shadow-rose-950/60 transition flex items-center justify-center gap-2"
+        >
+          <span>■ 엔드</span>
+        </button>
+      </div>
+
+      <!-- 진행/종료 통계 바 -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">경과 / 소요시간</div>
+          <div id="stat-duration" class="text-sm sm:text-base font-extrabold text-white mt-0.5">00:00:00</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">총 이동거리</div>
+          <div id="stat-distance" class="text-sm sm:text-base font-extrabold text-cyan-300 mt-0.5">0.0 m</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">수집 포인트</div>
+          <div id="stat-points" class="text-sm sm:text-base font-extrabold text-white mt-0.5">0 점</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <div class="text-[11px] text-slate-400">구역 내부 진입률</div>
+          <div id="stat-inside-pct" class="text-sm sm:text-base font-extrabold text-amber-300 mt-0.5">0.0%</div>
+        </div>
+      </div>
+
+      <!-- [엔드] 누른 후 나타나는 최종 판정 요약 카드 -->
+      <div id="session-summary-card" class="hidden rounded-2xl border-2 border-cyan-400/60 bg-slate-900 p-3.5 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs font-bold uppercase tracking-wider text-cyan-300">측정 종료 · 최종 판정 요약</span>
+          <span id="final-verdict-badge" class="px-3 py-1 rounded-full text-xs sm:text-sm font-extrabold">--</span>
+        </div>
+        <p id="final-verdict-desc" class="text-xs sm:text-sm text-slate-200 leading-relaxed"></p>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-xs tabular-nums text-slate-300">
+          <div>시작 시각: <strong id="sum-start-time" class="text-white">--</strong></div>
+          <div>종료 시각: <strong id="sum-end-time" class="text-white">--</strong></div>
+          <div>내부/전체 포인트: <strong id="sum-pts-ratio" class="text-white">0 / 0</strong></div>
+          <div>시작점 판정: <strong id="sum-start-zone" class="text-white">--</strong></div>
+          <div>종료점 판정: <strong id="sum-end-zone" class="text-white">--</strong></div>
+          <div>평균 이동속도: <strong id="sum-avg-speed" class="text-white">0.0 m/s</strong></div>
+        </div>
+      </div>
+
+      <!-- 초기화 & 내보내기 버튼 -->
+      <div class="flex flex-wrap items-center gap-2 pt-0.5">
+        <button
+          id="btn-reset"
+          type="button"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-600 text-slate-100 text-xs sm:text-sm font-bold transition"
+        >
+          초기화
+        </button>
+        <button
+          id="btn-export-gpx"
+          type="button"
+          class="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs sm:text-sm font-bold transition"
+        >
+          GPX 다운로드
+        </button>
+        <button
+          id="btn-export-csv"
+          type="button"
+          class="px-3.5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 active:scale-95 text-white text-xs sm:text-sm font-bold transition"
+        >
+          CSV 다운로드
+        </button>
+        <button
+          id="btn-export-json"
+          type="button"
+          class="px-3.5 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 active:scale-95 text-white text-xs sm:text-sm font-bold transition"
+        >
+          JSON 다운로드
+        </button>
+      </div>
+    </section>
+
+    <!-- 3. 인터랙티브 지도 & 부이 좌표 카드 -->
+    <section class="glass-panel rounded-2xl p-3.5 sm:p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm sm:text-base font-extrabold text-white">현장 지도 · 1,000㎡ 목표구역</h2>
+          <p id="map-mode-hint" class="text-[11px] text-slate-400">위성/일반 지도 전환 가능 · 오프라인 시 좌표 그리드 자동 전환</p>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <button
+            id="btn-tile-satellite"
+            type="button"
+            class="px-3 py-2 rounded-xl text-xs font-bold bg-cyan-500 text-slate-950 transition"
+          >
+            위성
+          </button>
+          <button
+            id="btn-tile-osm"
+            type="button"
+            class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 text-slate-200 border border-slate-600 hover:bg-slate-700 transition"
+          >
+            일반
+          </button>
+          <button
+            id="btn-fit-zone"
+            type="button"
+            class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 text-amber-300 border border-slate-600 hover:bg-slate-700 transition"
+          >
+            구역 전체보기
+          </button>
+        </div>
+      </div>
+
+      <!-- 지도 컨테이너 + 오프라인 캔버스 폴백 -->
+      <div class="relative">
+        <div id="map"></div>
+        <canvas id="offline-canvas-fallback"></canvas>
+      </div>
+
+      <!-- 부이 1~4 좌표 리스트 & 복사 버튼 -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+        <div id="buoy-coord-cards" class="contents"></div>
+      </div>
+      <div class="flex justify-end">
+        <button
+          id="btn-copy-all-buoys"
+          type="button"
+          class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-600 text-cyan-300 text-xs font-bold transition"
+        >
+          부이 1~4 전체 좌표 복사
+        </button>
+      </div>
+    </section>
+
+    <!-- 4. 종자 습중량 환산 계산기 (기본 7.33 mg/립, 약 136,400립/kg) -->
+    <section class="glass-panel rounded-2xl p-3.5 sm:p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm sm:text-base font-extrabold text-white">종자 습중량 ↔ 립수 자동 환산</h2>
+          <p class="text-[11px] text-slate-400">자체 실측 기본값: 7.33 mg/립 (1 kg당 약 136,426립 / 표기 기준 약 136,400립)</p>
+        </div>
+        <button
+          id="btn-reset-seed-std"
+          type="button"
+          class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-slate-200"
+        >
+          기본값(7.33mg) 복원
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <label class="block bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <span class="text-[11px] text-slate-400 block">투입 종자 중량 (kg)</span>
+          <input
+            id="input-seed-kg"
+            type="number"
+            step="0.01"
+            min="0"
+            value="1.00"
+            class="mt-1 w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-lg px-2.5 py-1.5 text-sm font-bold text-white tabular-nums outline-none"
+          />
+        </label>
+
+        <label class="block bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+          <span class="text-[11px] text-slate-400 block">1립당 습중량 기준 (mg/립)</span>
+          <input
+            id="input-mg-per-seed"
+            type="number"
+            step="0.01"
+            min="0.1"
+            value="7.33"
+            class="mt-1 w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-lg px-2.5 py-1.5 text-sm font-bold text-cyan-300 tabular-nums outline-none"
+          />
+        </label>
+
+        <div class="bg-slate-900 border border-cyan-500/30 rounded-xl p-2.5 flex flex-col justify-between">
+          <span class="text-[11px] text-cyan-300 font-semibold">예상 투입 종자 수</span>
+          <div class="mt-1 tabular-nums">
+            <div id="calc-seed-count" class="text-base sm:text-lg font-extrabold text-white">136,426 립</div>
+            <div id="calc-seed-per-kg" class="text-[11px] text-slate-400">1kg당 136,426립 (약식 136,400립)</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 부이 좌표 수정 모달 -->
+  <div id="coord-modal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 p-4 sm:p-5 space-y-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-extrabold text-white">부이 1~4 좌표 수정 (WGS84)</h3>
+        <button id="btn-close-coord-modal" type="button" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold">닫기</button>
+      </div>
+      <p class="text-xs text-slate-400">
+        현장 부이 위치가 변경되었을 경우 위도/경도를 수정하고 적용하세요. (기본값: 25m × 40m = 1,000㎡)
+      </p>
+
+      <div id="modal-coord-inputs" class="space-y-2.5 max-h-[58vh] overflow-y-auto pr-1"></div>
+
+      <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+        <button
+          id="btn-restore-default-buoys"
+          type="button"
+          class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold"
+        >
+          기본 좌표 복원
+        </button>
+        <button
+          id="btn-save-buoys"
+          type="button"
+          class="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs sm:text-sm font-extrabold"
+        >
+          좌표 저장 및 지도 반영
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * 잘피 현장 GPS 항적 트래커
+     * - 실시간 GPS 추적 (watchPosition)
+     * - Ray-casting 포인트 인 폴리곤 판정 & Haversine 부이 거리 계산
+     * - [스타트] / [엔드] 항적 기록 및 종료 시 내부 진입률/판정 요약
+     * - GPX / CSV / JSON 다운로드 및 오프라인 캔버스 폴백 지원
+     */
+
+    const DEFAULT_BUOYS = [
+      { id: 1, name: '부이 1', short: '부이1(SW)', lat: 34.851579, lng: 128.451192 },
+      { id: 2, name: '부이 2', short: '부이2(NW)', lat: 34.851804, lng: 128.451192 },
+      { id: 3, name: '부이 3', short: '부이3(NE)', lat: 34.851804, lng: 128.451629 },
+      { id: 4, name: '부이 4', short: '부이4(SE)', lat: 34.851579, lng: 128.451629 }
+    ];
+
+    const state = {
+      buoys: DEFAULT_BUOYS.map(b => ({ ...b })),
+      currentFix: null,        // { lat, lng, accuracy, speed, timestamp }
+      watchId: null,
+      isRecording: false,
+      sessionCompleted: false,
+      startTime: null,
+      endTime: null,
+      trackPoints: [],         // { lat, lng, accuracy, speed, timestamp, inside }
+      totalDistanceMeters: 0,
+      autoFollow: true,
+      tileMode: 'satellite',
+      mapReady: false,
+      offlineMode: false
+    };
+
+    // Leaflet 객체 참조
+    let map = null;
+    let satLayer = null;
+    let osmLayer = null;
+    let activeTileLayer = null;
+    let zonePolygonLayer = null;
+    let zoneLabelMarker = null;
+    let buoyMarkers = [];
+    let currentPosMarker = null;
+    let currentAccCircle = null;
+    let trackPolyline = null;
+    let startMarker = null;
+    let endMarker = null;
+    let durationTimerId = null;
+
+    // DOM 요소 캐싱
+    const el = {
+      envBanner: document.getElementById('env-banner'),
+      envBannerText: document.getElementById('env-banner-text'),
+      toastBox: document.getElementById('toast-box'),
+      toastMessage: document.getElementById('toast-message'),
+      recordingPill: document.getElementById('recording-pill'),
+      zoneStatusBadge: document.getElementById('zone-status-badge'),
+      gpsSignalLabel: document.getElementById('gps-signal-label'),
+      gpsTimestamp: document.getElementById('gps-timestamp'),
+      gpsLat: document.getElementById('gps-lat'),
+      gpsLng: document.getElementById('gps-lng'),
+      gpsAcc: document.getElementById('gps-acc'),
+      gpsSpd: document.getElementById('gps-spd'),
+      nearestBuoyText: document.getElementById('nearest-buoy-text'),
+      distB1: document.getElementById('dist-b1'),
+      distB2: document.getElementById('dist-b2'),
+      distB3: document.getElementById('dist-b3'),
+      distB4: document.getElementById('dist-b4'),
+      btnStart: document.getElementById('btn-start'),
+      btnEnd: document.getElementById('btn-end'),
+      btnReset: document.getElementById('btn-reset'),
+      btnRecenterGps: document.getElementById('btn-recenter-gps'),
+      btnFitZone: document.getElementById('btn-fit-zone'),
+      btnTileSatellite: document.getElementById('btn-tile-satellite'),
+      btnTileOsm: document.getElementById('btn-tile-osm'),
+      statDuration: document.getElementById('stat-duration'),
+      statDistance: document.getElementById('stat-distance'),
+      statPoints: document.getElementById('stat-points'),
+      statInsidePct: document.getElementById('stat-inside-pct'),
+      sessionSummaryCard: document.getElementById('session-summary-card'),
+      finalVerdictBadge: document.getElementById('final-verdict-badge'),
+      finalVerdictDesc: document.getElementById('final-verdict-desc'),
+      sumStartTime: document.getElementById('sum-start-time'),
+      sumEndTime: document.getElementById('sum-end-time'),
+      sumPtsRatio: document.getElementById('sum-pts-ratio'),
+      sumStartZone: document.getElementById('sum-start-zone'),
+      sumEndZone: document.getElementById('sum-end-zone'),
+      sumAvgSpeed: document.getElementById('sum-avg-speed'),
+      buoyCoordCards: document.getElementById('buoy-coord-cards'),
+      inputSeedKg: document.getElementById('input-seed-kg'),
+      inputMgPerSeed: document.getElementById('input-mg-per-seed'),
+      calcSeedCount: document.getElementById('calc-seed-count'),
+      calcSeedPerKg: document.getElementById('calc-seed-per-kg'),
+      coordModal: document.getElementById('coord-modal'),
+      modalCoordInputs: document.getElementById('modal-coord-inputs'),
+      offlineCanvas: document.getElementById('offline-canvas-fallback'),
+      mapModeHint: document.getElementById('map-mode-hint')
+    };
+
+    function showToast(msg, type = 'info') {
+      const styles = {
+        info: 'bg-sky-950/90 border-sky-400/60 text-sky-100',
+        success: 'bg-emerald-950/90 border-emerald-400/60 text-emerald-100',
+        warn: 'bg-amber-950/90 border-amber-400/60 text-amber-100',
+        error: 'bg-rose-950/90 border-rose-400/60 text-rose-100'
+      };
+      el.toastBox.className = `rounded-2xl border px-3.5 py-2.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 transition ${styles[type] || styles.info}`;
+      el.toastMessage.textContent = msg;
+      el.toastBox.classList.remove('hidden');
+    }
+
+    function formatTimeHMS(dateObj) {
+      if (!dateObj) return '--:--:--';
+      return new Date(dateObj).toLocaleTimeString('ko-KR', {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+    }
+
+    function formatElapsed(ms) {
+      const totalSec = Math.max(0, Math.floor(ms / 1000));
+      const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+      const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+      const s = String(totalSec % 60).padStart(2, '0');
+      return `${h}:${m}:${s}`;
+    }
+
+    /**
+     * Haversine 직선 거리 계산 (미터 단위)
+     */
+    function haversineMeters(lat1, lng1, lat2, lng2) {
+      const R = 6371000;
+      const toRad = deg => (deg * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+        Math.sin(dLng / 2) * Math.sin(dLng / 2);
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return R * c;
+    }
+
+    /**
+     * Ray-casting 알고리즘 기반 포인트 인 폴리곤 판정
+     * polygon: [{ lat, lng }, ...]
+     */
+    function isPointInPolygon(lat, lng, polygon) {
+      if (!Array.isArray(polygon) || polygon.length < 3) return false;
+      let inside = false;
+      for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        const xi = polygon[i].lng;
+        const yi = polygon[i].lat;
+        const xj = polygon[j].lng;
+        const yj = polygon[j].lat;
+
+        const intersect =
+          yi > lat !== yj > lat &&
+          lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-15) + xi;
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    /**
+     * 폴리곤 기하학적 면적 계산 (구면 투영 근사, ㎡)
+     */
+    function computePolygonAreaSqMeters(polygon) {
+      if (!Array.isArray(polygon) || polygon.length < 3) return 0;
+      const meanLatRad = (polygon.reduce((acc, p) => acc + p.lat, 0) / polygon.length) * (Math.PI / 180);
+      const metersPerDegLat = 111132.92 - 559.82 * Math.cos(2 * meanLatRad) + 1.175 * Math.cos(4 * meanLatRad);
+      const metersPerDegLng = 111412.84 * Math.cos(meanLatRad) - 93.5 * Math.cos(3 * meanLatRad);
+
+      const refLat = polygon[0].lat;
+      const refLng = polygon[0].lng;
+
+      const pts = polygon.map(p => ({
+        x: (p.lng - refLng) * metersPerDegLng,
+        y: (p.lat - refLat) * metersPerDegLat
+      }));
+
+      let area2 = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const next = pts[(i + 1) % pts.length];
+        area2 += pts[i].x * next.y - next.x * pts[i].y;
+      }
+      return Math.abs(area2) / 2;
+    }
+
+    function getPolygonCentroid(polygon) {
+      const lat = polygon.reduce((s, p) => s + p.lat, 0) / polygon.length;
+      const lng = polygon.reduce((s, p) => s + p.lng, 0) / polygon.length;
+      return { lat, lng };
+    }
+
+    /**
+     * 부이 좌표 카드 렌더링 및 클립보드 복사
+     */
+    function renderBuoyCards() {
+      el.buoyCoordCards.innerHTML = '';
+      state.buoys.forEach(b => {
+        const card = document.createElement('div');
+        card.className = 'bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2';
+        card.innerHTML = `
+          <div class="min-w-0">
+            <div class="text-xs font-extrabold text-yellow-300">${b.short}</div>
+            <div class="text-xs text-slate-200 tabular-nums truncate">${b.lat.toFixed(6)}, ${b.lng.toFixed(6)}</div>
+          </div>
+          <button
+            type="button"
+            data-copy-coord="${b.lat.toFixed(6)}, ${b.lng.toFixed(6)}"
+            data-copy-label="${b.short}"
+            class="copy-single-btn shrink-0 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-600 text-[11px] font-bold text-cyan-300"
+          >
+            복사
+          </button>
+        `;
+        el.buoyCoordCards.appendChild(card);
+      });
+
+      document.querySelectorAll('.copy-single-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const text = btn.getAttribute('data-copy-coord');
+          const label = btn.getAttribute('data-copy-label');
+          copyTextToClipboard(text, `${label} 좌표 복사 완료: ${text}`);
+        });
+      });
+    }
+
+    function copyTextToClipboard(text, successMsg) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        if (ok) {
+          showToast(successMsg, 'success');
+          return;
+        }
+      } catch (err) {
+        // Fallback below
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => showToast(successMsg, 'success'))
+          .catch(() => showToast('복사 권한을 확인해 주세요.', 'warn'));
+      } else {
+        showToast('좌표를 길게 눌러 직접 복사해 주세요.', 'warn');
+      }
+    }
+
+    /**
+     * 지도 초기화 (Leaflet + 오프라인 캔버스 폴백)
+     */
+    function initMap() {
+      const center = getPolygonCentroid(state.buoys);
+
+      if (typeof window.L === 'undefined') {
+        enableOfflineCanvasFallback('외부 지도 라이브러리(Leaflet)를 불러오지 못해 로컬 좌표 캔버스로 전환했습니다.');
+        return;
+      }
+
+      try {
+        map = L.map('map', {
+          center: [center.lat, center.lng],
+          zoom: 18,
+          maxZoom: 21,
+          zoomControl: true
+        });
+
+        satLayer = L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          {
+            maxZoom: 20,
+            attribution: 'Tiles &copy; Esri'
+          }
+        );
+
+        osmLayer = L.tileLayer(
+          'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+          {
+            maxZoom: 20,
+            attribution: '&copy; OpenStreetMap'
+          }
+        );
+
+        let tileErrorCount = 0;
+        const onTileErr = () => {
+          tileErrorCount += 1;
+          if (!navigator.onLine || tileErrorCount >= 6) {
+            enableOfflineCanvasFallback('해상/오프라인 환경으로 타일 수신이 어려워 로컬 정밀 좌표 캔버스로 전환했습니다.');
+          }
+        };
+
+        satLayer.on('tileerror', onTileErr);
+        osmLayer.on('tileerror', onTileErr);
+
+        activeTileLayer = satLayer;
+        activeTileLayer.addTo(map);
+        state.mapReady = true;
+
+        map.on('dragstart', () => {
+          if (state.isRecording && state.autoFollow) {
+            state.autoFollow = false;
+            showToast('지도 수동 조작 중 (자동 따라가기 일시 해제)', 'info');
+          }
+        });
+
+        drawZoneAndBuoysOnMap();
+        fitZoneView();
+      } catch (err) {
+        enableOfflineCanvasFallback('지도 초기화 중 오류가 발생해 로컬 좌표 캔버스로 전환했습니다.');
+      }
+    }
+
+    function enableOfflineCanvasFallback(reason) {
+      if (state.offlineMode) return;
+      state.offlineMode = true;
+      el.offlineCanvas.style.display = 'block';
+      el.mapModeHint.textContent = '로컬 좌표 캔버스 모드 (부이 폴리곤 · GPS 항적 실시간 렌더링)';
+      showToast(reason, 'warn');
+      renderOfflineCanvas();
+    }
+
+    function renderOfflineCanvas() {
+      const canvas = el.offlineCanvas;
+      if (!canvas || canvas.style.display === 'none') return;
+
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+
+      const w = rect.width;
+      const h = rect.height;
+
+      // 해양 다크 배경
+      ctx.fillStyle = '#071426';
+      ctx.fillRect(0, 0, w, h);
+
+      // 좌표 기준 투영
+      const allPts = [...state.buoys, ...state.trackPoints];
+      if (state.currentFix) allPts.push(state.currentFix);
+
+      const lats = allPts.map(p => p.lat);
+      const lngs = allPts.map(p => p.lng);
+      const minLat = Math.min(...lats) - 0.00025;
+      const maxLat = Math.max(...lats) + 0.00025;
+      const minLng = Math.min(...lngs) - 0.00035;
+      const maxLng = Math.max(...lngs) + 0.00035;
+
+      const pad = 28;
+      const toXY = (lat, lng) => {
+        const x = pad + ((lng - minLng) / Math.max(1e-9, maxLng - minLng)) * (w - pad * 2);
+        const y = h - pad - ((lat - minLat) / Math.max(1e-9, maxLat - minLat)) * (h - pad * 2);
+        return { x, y };
+      };
+
+      // 그리드 라인
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.15)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 6; i++) {
+        const gx = pad + ((w - pad * 2) * i) / 6;
+        const gy = pad + ((h - pad * 2) * i) / 6;
+        ctx.beginPath();
+        ctx.moveTo(gx, pad);
+        ctx.lineTo(gx, h - pad);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(pad, gy);
+        ctx.lineTo(w - pad, gy);
+        ctx.stroke();
+      }
+
+      // 1,000㎡ 목표구역 폴리곤
+      ctx.beginPath();
+      state.buoys.forEach((b, idx) => {
+        const pt = toXY(b.lat, b.lng);
+        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // 면적 라벨
+      const areaSqM = computePolygonAreaSqMeters(state.buoys);
+      const cPt = toXY(
+        state.buoys.reduce((s, b) => s + b.lat, 0) / state.buoys.length,
+        state.buoys.reduce((s, b) => s + b.lng, 0) / state.buoys.length
+      );
+      ctx.fillStyle = '#ecfeff';
+      ctx.font = 'bold 12px "Noto Sans KR", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`목표구역 ${Math.round(areaSqM).toLocaleString()}㎡`, cPt.x, cPt.y);
+
+      // 부이 마커
+      state.buoys.forEach(b => {
+        const pt = toXY(b.lat, b.lng);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
+        ctx.fillStyle = '#facc15';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#090d16';
+        ctx.stroke();
+
+        ctx.fillStyle = '#fef08a';
+        ctx.font = 'bold 11px "Noto Sans KR", sans-serif';
+        ctx.fillText(b.short, pt.x, pt.y - 10);
+      });
+
+      // 항적 Polyline
+      if (state.trackPoints.length > 1) {
+        ctx.beginPath();
+        state.trackPoints.forEach((p, idx) => {
+          const pt = toXY(p.lat, p.lng);
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // 현재 위치
+      if (state.currentFix) {
+        const cur = toXY(state.currentFix.lat, state.currentFix.lng);
+        const inside = isPointInPolygon(state.currentFix.lat, state.currentFix.lng, state.buoys);
+        ctx.beginPath();
+        ctx.arc(cur.x, cur.y, 8, 0, Math.PI * 2);
+        ctx.fillStyle = inside ? '#10b981' : '#f43f5e';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    function drawZoneAndBuoysOnMap() {
+      if (!map || !state.mapReady) return;
+
+      if (zonePolygonLayer) map.removeLayer(zonePolygonLayer);
+      if (zoneLabelMarker) map.removeLayer(zoneLabelMarker);
+      buoyMarkers.forEach(m => map.removeLayer(m));
+      buoyMarkers = [];
+
+      const latLngs = state.buoys.map(b => [b.lat, b.lng]);
+      const areaSqM = computePolygonAreaSqMeters(state.buoys);
+
+      zonePolygonLayer = L.polygon(latLngs, {
+        color: '#22d3ee',
+        weight: 3,
+        opacity: 0.95,
+        fillColor: '#06b6d4',
+        fillOpacity: 0.24
+      }).addTo(map);
+
+      zonePolygonLayer.bindPopup(
+        `<strong>목표구역 (부이 1~4)</strong><br/>실측 면적: <b>${areaSqM.toFixed(1)} ㎡</b><br/>규격: 약 25m × 40m`
+      );
+
+      const centroid = getPolygonCentroid(state.buoys);
+      zoneLabelMarker = L.marker([centroid.lat, centroid.lng], {
+        interactive: false,
+        icon: L.divIcon({
+          className: '',
+          html: `<div class="zone-area-badge">${Math.round(areaSqM).toLocaleString()}㎡ (25×40m)</div>`,
+          iconSize: [130, 26],
+          iconAnchor: [65, 13]
+        })
+      }).addTo(map);
+
+      state.buoys.forEach(b => {
+        const marker = L.circleMarker([b.lat, b.lng], {
+          radius: 7,
+          color: '#090d16',
+          weight: 2,
+          fillColor: '#facc15',
+          fillOpacity: 1
+        }).addTo(map);
+
+        marker.bindTooltip(b.short, {
+          permanent: true,
+          direction: 'top',
+          offset: [0, -6],
+          className: 'buoy-label-badge'
+        });
+
+        marker.bindPopup(
+          `<b>${b.name}</b><br/>${b.lat.toFixed(6)}, ${b.lng.toFixed(6)}`
+        );
+
+        buoyMarkers.push(marker);
+      });
+
+      if (state.offlineMode) renderOfflineCanvas();
+    }
+
+    function fitZoneView() {
+      if (state.offlineMode) {
+        renderOfflineCanvas();
+        return;
+      }
+      if (!map || !state.mapReady) return;
+      const bounds = L.latLngBounds(state.buoys.map(b => [b.lat, b.lng]));
+      if (state.currentFix) {
+        bounds.extend([state.currentFix.lat, state.currentFix.lng]);
+      }
+      map.fitBounds(bounds.pad(0.35));
+    }
+
+    function switchTileLayer(mode) {
+      state.tileMode = mode;
+      if (mode === 'satellite') {
+        el.btnTileSatellite.className = 'px-3 py-2 rounded-xl text-xs font-bold bg-cyan-500 text-slate-950 transition';
+        el.btnTileOsm.className = 'px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 text-slate-200 border border-slate-600 hover:bg-slate-700 transition';
+      } else {
+        el.btnTileOsm.className = 'px-3 py-2 rounded-xl text-xs font-bold bg-cyan-500 text-slate-950 transition';
+        el.btnTileSatellite.className = 'px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 text-slate-200 border border-slate-600 hover:bg-slate-700 transition';
+      }
+
+      if (!map || !state.mapReady || state.offlineMode) return;
+      if (activeTileLayer) map.removeLayer(activeTileLayer);
+      activeTileLayer = mode === 'satellite' ? satLayer : osmLayer;
+      activeTileLayer.addTo(map);
+    }
+
+    /**
+     * 실시간 GPS UI 및 판정 업데이트
+     */
+    function updateGpsUi(fix) {
+      const inside = isPointInPolygon(fix.lat, fix.lng, state.buoys);
+
+      el.gpsLat.textContent = fix.lat.toFixed(6);
+      el.gpsLng.textContent = fix.lng.toFixed(6);
+      el.gpsAcc.textContent = fix.accuracy != null ? `±${Math.round(fix.accuracy)} m` : '±-- m';
+      el.gpsSpd.textContent = fix.speed != null && !Number.isNaN(fix.speed)
+        ? `${Number(fix.speed).toFixed(1)} m/s`
+        : '0.0 m/s';
+      el.gpsTimestamp.textContent = `수신 시각: ${formatTimeHMS(fix.timestamp)}`;
+      el.gpsSignalLabel.textContent = inside
+        ? '25m × 40m 목표구역 내부 위치 확인됨'
+        : '25m × 40m 목표구역 외부 위치';
+
+      if (inside) {
+        el.zoneStatusBadge.className =
+          'px-3.5 py-2 rounded-xl font-extrabold text-sm sm:text-base bg-emerald-400 text-slate-950 border border-emerald-200 shadow';
+        el.zoneStatusBadge.textContent = '구역 내 (INSIDE)';
+      } else {
+        el.zoneStatusBadge.className =
+          'px-3.5 py-2 rounded-xl font-extrabold text-sm sm:text-base bg-rose-500 text-white border border-rose-300 shadow';
+        el.zoneStatusBadge.textContent = '구역 외 (OUTSIDE)';
+      }
+
+      // 각 부이 직선 거리 계산
+      const distEls = [el.distB1, el.distB2, el.distB3, el.distB4];
+      let minDist = Infinity;
+      let nearestName = '';
+
+      state.buoys.forEach((b, idx) => {
+        const d = haversineMeters(fix.lat, fix.lng, b.lat, b.lng);
+        distEls[idx].textContent = `${d.toFixed(1)} m`;
+        if (d < minDist) {
+          minDist = d;
+          nearestName = b.short;
+        }
+      });
+
+      el.nearestBuoyText.textContent = `가장 가까운 부이: ${nearestName} (${minDist.toFixed(1)} m)`;
+
+      // 지도 마커 업데이트
+      if (map && state.mapReady && !state.offlineMode) {
+        const pos = [fix.lat, fix.lng];
+        const fillColor = inside ? '#10b981' : '#f43f5e';
+
+        if (!currentPosMarker) {
+          currentPosMarker = L.circleMarker(pos, {
+            radius: 9,
+            color: '#ffffff',
+            weight: 3,
+            fillColor,
+            fillOpacity: 1
+          }).addTo(map);
+        } else {
+          currentPosMarker.setLatLng(pos).setStyle({ fillColor });
+        }
+
+        const accRadius = Math.max(3, Math.min(80, Number(fix.accuracy) || 10));
+        if (!currentAccCircle) {
+          currentAccCircle = L.circle(pos, {
+            radius: accRadius,
+            color: inside ? '#34d399' : '#fb7185',
+            weight: 1.5,
+            fillColor: inside ? '#10b981' : '#f43f5e',
+            fillOpacity: 0.14
+          }).addTo(map);
+        } else {
+          currentAccCircle.setLatLng(pos).setRadius(accRadius).setStyle({
+            color: inside ? '#34d399' : '#fb7185',
+            fillColor: inside ? '#10b981' : '#f43f5e'
+          });
+        }
+
+        if (state.isRecording && state.autoFollow) {
+          map.panTo(pos, { animate: true, duration: 0.4 });
+        }
+      }
+
+      if (state.offlineMode) {
+        renderOfflineCanvas();
+      }
+    }
+
+    /**
+     * 항적 포인트 기록 및 통계 갱신
+     */
+    function recordTrackPoint(fix) {
+      const inside = isPointInPolygon(fix.lat, fix.lng, state.buoys);
+      const prev = state.trackPoints[state.trackPoints.length - 1];
+
+      if (prev) {
+        const segDist = haversineMeters(prev.lat, prev.lng, fix.lat, fix.lng);
+        // GPS 노이즈 급점프(예: 1초 내 150m 이상 튐) 필터링 및 초미세 흔들림(<0.3m) 누적
+        if (segDist >= 0.3 && segDist <= 150) {
+          state.totalDistanceMeters += segDist;
+        }
+      }
+
+      const pt = {
+        lat: fix.lat,
+        lng: fix.lng,
+        accuracy: fix.accuracy,
+        speed: fix.speed,
+        timestamp: fix.timestamp,
+        inside
+      };
+      state.trackPoints.push(pt);
+
+      if (state.trackPoints.length === 1 && map && state.mapReady && !state.offlineMode) {
+        if (startMarker) map.removeLayer(startMarker);
+        startMarker = L.circleMarker([pt.lat, pt.lng], {
+          radius: 7,
+          color: '#064e3b',
+          weight: 2,
+          fillColor: '#4ade80',
+          fillOpacity: 1
+        }).addTo(map).bindPopup('<b>시작점 (스타트)</b>');
+      }
+
+      if (map && state.mapReady && !state.offlineMode) {
+        const latLngs = state.trackPoints.map(p => [p.lat, p.lng]);
+        if (!trackPolyline) {
+          trackPolyline = L.polyline(latLngs, {
+            color: '#34d399',
+            weight: 4,
+            opacity: 0.92
+          }).addTo(map);
+        } else {
+          trackPolyline.setLatLngs(latLngs);
+        }
+      }
+
+      refreshTrackStats();
+    }
+
+    function refreshTrackStats() {
+      const count = state.trackPoints.length;
+      const insideCount = state.trackPoints.filter(p => p.inside).length;
+      const insidePct = count > 0 ? (insideCount / count) * 100 : 0;
+
+      el.statDistance.textContent = `${state.totalDistanceMeters.toFixed(1)} m`;
+      el.statPoints.textContent = `${count} 점`;
+      el.statInsidePct.textContent = `${insidePct.toFixed(1)}%`;
+    }
+
+    function updateDurationDisplay() {
+      if (!state.startTime) {
+        el.statDuration.textContent = '00:00:00';
+        return;
+      }
+      const refEnd = state.isRecording ? Date.now() : (state.endTime || Date.now());
+      el.statDuration.textContent = formatElapsed(refEnd - state.startTime);
+    }
+
+    /**
+     * [스타트] 버튼 동작
+     */
+    function handleStart() {
+      if (state.isRecording) return;
+
+      state.isRecording = true;
+      state.sessionCompleted = false;
+      state.startTime = Date.now();
+      state.endTime = null;
+      state.trackPoints = [];
+      state.totalDistanceMeters = 0;
+      state.autoFollow = true;
+
+      if (trackPolyline && map) {
+        map.removeLayer(trackPolyline);
+        trackPolyline = null;
+      }
+      if (endMarker && map) {
+        map.removeLayer(endMarker);
+        endMarker = null;
+      }
+
+      el.sessionSummaryCard.classList.add('hidden');
+      el.btnStart.disabled = true;
+      el.btnEnd.disabled = false;
+      el.recordingPill.className =
+        'px-2.5 py-1 rounded-full text-xs font-extrabold bg-emerald-400 text-slate-950 animate-pulse';
+      el.recordingPill.textContent = '기록 중';
+
+      if (state.currentFix) {
+        recordTrackPoint(state.currentFix);
+        if (map && state.mapReady && !state.offlineMode) {
+          map.setView([state.currentFix.lat, state.currentFix.lng], 19);
+        }
+      } else {
+        showToast('스타트됨! 첫 GPS 신호를 수신하는 즉시 항적을 기록합니다.', 'info');
+      }
+
+      refreshTrackStats();
+      updateDurationDisplay();
+      if (durationTimerId) clearInterval(durationTimerId);
+      durationTimerId = setInterval(updateDurationDisplay, 500);
+    }
+
+    /**
+     * [엔드] 버튼 동작 및 최종 판정 요약
+     */
+    function handleEnd() {
+      if (!state.isRecording) return;
+
+      state.isRecording = false;
+      state.sessionCompleted = true;
+      state.endTime = Date.now();
+
+      if (durationTimerId) {
+        clearInterval(durationTimerId);
+        durationTimerId = null;
+      }
+      updateDurationDisplay();
+
+      el.btnStart.disabled = false;
+      el.btnEnd.disabled = true;
+      el.recordingPill.className =
+        'px-2.5 py-1 rounded-full text-xs font-extrabold bg-amber-400 text-slate-950';
+      el.recordingPill.textContent = '종료됨';
+
+      const totalPts = state.trackPoints.length;
+      const insidePts = state.trackPoints.filter(p => p.inside).length;
+      const insidePct = totalPts > 0 ? (insidePts / totalPts) * 100 : 0;
+      const elapsedSec = Math.max(1, (state.endTime - state.startTime) / 1000);
+      const avgSpeed = state.totalDistanceMeters / elapsedSec;
+
+      if (totalPts > 0 && map && state.mapReady && !state.offlineMode) {
+        const lastPt = state.trackPoints[totalPts - 1];
+        if (endMarker) map.removeLayer(endMarker);
+        endMarker = L.circleMarker([lastPt.lat, lastPt.lng], {
+          radius: 7,
+          color: '#4c0519',
+          weight: 2,
+          fillColor: '#fb7185',
+          fillOpacity: 1
+        }).addTo(map).bindPopup('<b>종료점 (엔드)</b>');
+      }
+
+      // 최종 판정 결정
+      let verdictLabel = '';
+      let verdictBadgeClass = '';
+      let verdictDesc = '';
+
+      if (totalPts === 0) {
+        verdictLabel = '수집 데이터 없음';
+        verdictBadgeClass = 'bg-slate-700 text-slate-200';
+        verdictDesc = '측정 시간 동안 수신된 GPS 항적 포인트가 없습니다. 실내나 신호 차폐 구역을 벗어나 다시 시도해 주세요.';
+      } else if (insidePct >= 99.9) {
+        verdictLabel = '구역 내 작업 (100% 내부)';
+        verdictBadgeClass = 'bg-emerald-400 text-slate-950';
+        verdictDesc = `수집된 ${totalPts}개 항적 포인트 전체가 1,000㎡ 목표구역 내부에서 기록되었습니다.`;
+      } else if (insidePct > 0) {
+        verdictLabel = `일부 이탈 (내부 ${insidePct.toFixed(1)}%)`;
+        verdictBadgeClass = 'bg-amber-400 text-slate-950';
+        verdictDesc = `총 ${totalPts}개 포인트 중 ${insidePts}개(${insidePct.toFixed(1)}%)는 구역 내부, ${totalPts - insidePts}개(${(100 - insidePct).toFixed(1)}%)는 구역 외부에서 기록되었습니다.`;
+      } else {
+        verdictLabel = '구역 외 (0% 내부)';
+        verdictBadgeClass = 'bg-rose-500 text-white';
+        verdictDesc = `수집된 ${totalPts}개 항적 포인트가 모두 1,000㎡ 목표구역 외부에서 기록되었습니다.`;
+      }
+
+      const firstPt = state.trackPoints[0];
+      const lastPt = state.trackPoints[totalPts - 1];
+
+      el.finalVerdictBadge.textContent = verdictLabel;
+      el.finalVerdictBadge.className = `px-3 py-1 rounded-full text-xs sm:text-sm font-extrabold ${verdictBadgeClass}`;
+      el.finalVerdictDesc.textContent = verdictDesc;
+      el.sumStartTime.textContent = formatTimeHMS(state.startTime);
+      el.sumEndTime.textContent = formatTimeHMS(state.endTime);
+      el.sumPtsRatio.textContent = `${insidePts} / ${totalPts}`;
+      el.sumStartZone.textContent = firstPt ? (firstPt.inside ? '구역 내' : '구역 외') : '--';
+      el.sumEndZone.textContent = lastPt ? (lastPt.inside ? '구역 내' : '구역 외') : '--';
+      el.sumAvgSpeed.textContent = `${avgSpeed.toFixed(2)} m/s`;
+      el.sessionSummaryCard.classList.remove('hidden');
+
+      showToast(`측정 종료: ${verdictLabel}`, insidePct >= 99.9 && totalPts > 0 ? 'success' : 'warn');
+    }
+
+    /**
+     * [초기화] 버튼 동작
+     */
+    function handleReset() {
+      state.isRecording = false;
+      state.sessionCompleted = false;
+      state.startTime = null;
+      state.endTime = null;
+      state.trackPoints = [];
+      state.totalDistanceMeters = 0;
+
+      if (durationTimerId) {
+        clearInterval(durationTimerId);
+        durationTimerId = null;
+      }
+
+      if (map && state.mapReady && !state.offlineMode) {
+        if (trackPolyline) {
+          map.removeLayer(trackPolyline);
+          trackPolyline = null;
+        }
+        if (startMarker) {
+          map.removeLayer(startMarker);
+          startMarker = null;
+        }
+        if (endMarker) {
+          map.removeLayer(endMarker);
+          endMarker = null;
+        }
+      }
+
+      el.btnStart.disabled = false;
+      el.btnEnd.disabled = true;
+      el.recordingPill.className =
+        'px-2.5 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700';
+      el.recordingPill.textContent = '대기중';
+      el.sessionSummaryCard.classList.add('hidden');
+      el.statDuration.textContent = '00:00:00';
+      el.statDistance.textContent = '0.0 m';
+      el.statPoints.textContent = '0 점';
+      el.statInsidePct.textContent = '0.0%';
+
+      if (state.offlineMode) renderOfflineCanvas();
+      showToast('항적 기록 및 측정 결과가 초기화되었습니다.', 'info');
+    }
+
+    /**
+     * 파일 다운로드 헬퍼 (GPX / CSV / JSON)
+     */
+    function triggerFileDownload(filename, mimeType, content) {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function getStampString() {
+      const d = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    }
+
+    function exportGPX() {
+      if (!state.trackPoints.length) {
+        showToast('내보낼 항적 포인트가 없습니다. 먼저 [스타트] 후 기록해 주세요.', 'warn');
+        return;
+      }
+
+      const trkpts = state.trackPoints
+        .map(p => {
+          const iso = new Date(p.timestamp).toISOString();
+          const spd = p.speed != null && !Number.isNaN(p.speed) ? `<speed>${Number(p.speed).toFixed(2)}</speed>` : '';
+          const hdop = p.accuracy != null ? `<hdop>${Number(p.accuracy).toFixed(1)}</hdop>` : '';
+          return `      <trkpt lat="${p.lat.toFixed(7)}" lon="${p.lng.toFixed(7)}">
+        <time>${iso}</time>
+        ${spd}
+        ${hdop}
+        <desc>inside_1000m2:${p.inside ? 'YES' : 'NO'}</desc>
+      </trkpt>`;
+        })
+        .join('\n');
+
+      const gpx = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="SeagrassFieldTracker" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>잘피 현장 파종 항적 (${getStampString()})</name>
+  </metadata>
+  <trk>
+    <name>잘피 목표구역 1,000㎡ 작업 항적</name>
+    <trkseg>
+${trkpts}
+    </trkseg>
+  </trk>
+</gpx>`;
+
+      triggerFileDownload(`잘피_항적_${getStampString()}.gpx`, 'application/gpx+xml;charset=utf-8', gpx);
+      showToast('GPX 항적 파일이 다운로드되었습니다.', 'success');
+    }
+
+    function exportCSV() {
+      if (!state.trackPoints.length) {
+        showToast('내보낼 항적 포인트가 없습니다.', 'warn');
+        return;
+      }
+
+      const header = '순번,시각(KST),위도,경도,정확도(m),속도(m/s),목표구역내부여부';
+      const rows = state.trackPoints.map((p, idx) => {
+        const timeStr = new Date(p.timestamp).toLocaleString('ko-KR', { hour12: false });
+        const spd = p.speed != null && !Number.isNaN(p.speed) ? Number(p.speed).toFixed(2) : '';
+        const acc = p.accuracy != null ? Number(p.accuracy).toFixed(1) : '';
+        return `${idx + 1},"${timeStr}",${p.lat.toFixed(7)},${p.lng.toFixed(7)},${acc},${spd},${p.inside ? '내부' : '외부'}`;
+      });
+
+      const csv = '\uFEFF' + [header, ...rows].join('\n');
+      triggerFileDownload(`잘피_항적_${getStampString()}.csv`, 'text/csv;charset=utf-8', csv);
+      showToast('CSV 항적 파일이 다운로드되었습니다.', 'success');
+    }
+
+    function exportJSON() {
+      const insidePts = state.trackPoints.filter(p => p.inside).length;
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        zoneAreaSqMeters: Number(computePolygonAreaSqMeters(state.buoys).toFixed(1)),
+        buoys: state.buoys,
+        session: {
+          isRecording: state.isRecording,
+          startTime: state.startTime ? new Date(state.startTime).toISOString() : null,
+          endTime: state.endTime ? new Date(state.endTime).toISOString() : null,
+          totalDistanceMeters: Number(state.totalDistanceMeters.toFixed(2)),
+          totalPoints: state.trackPoints.length,
+          insidePoints: insidePts,
+          insideRatioPct: state.trackPoints.length
+            ? Number(((insidePts / state.trackPoints.length) * 100).toFixed(2))
+            : 0
+        },
+        trackPoints: state.trackPoints
+      };
+
+      triggerFileDownload(
+        `잘피_항적_${getStampString()}.json`,
+        'application/json;charset=utf-8',
+        JSON.stringify(payload, null, 2)
+      );
+      showToast('JSON 항적 파일이 다운로드되었습니다.', 'success');
+    }
+
+    /**
+     * 종자 습중량 ↔ 립수 환산 계산기
+     */
+    function updateSeedCalculator() {
+      const kg = Math.max(0, parseFloat(el.inputSeedKg.value) || 0);
+      const mgPerSeed = Math.max(0.01, parseFloat(el.inputMgPerSeed.value) || 7.33);
+
+      const perKgExact = Math.round(1000000 / mgPerSeed);
+      const perKgApprox = Math.round(perKgExact / 100) * 100;
+      const totalSeeds = Math.round((kg * 1000000) / mgPerSeed);
+
+      el.calcSeedCount.textContent = `${totalSeeds.toLocaleString()} 립`;
+      el.calcSeedPerKg.textContent = `1kg당 ${perKgExact.toLocaleString()}립 (약식 ${perKgApprox.toLocaleString()}립)`;
+    }
+
+    /**
+     * 부이 좌표 수정 모달 제어
+     */
+    function openCoordModal() {
+      el.modalCoordInputs.innerHTML = '';
+      state.buoys.forEach((b, idx) => {
+        const row = document.createElement('div');
+        row.className = 'bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1.5';
+        row.innerHTML = `
+          <div class="text-xs font-bold text-yellow-300">${b.name} (${b.short})</div>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="block">
+              <span class="text-[11px] text-slate-400">위도 (Lat)</span>
+              <input
+                type="number"
+                step="0.000001"
+                id="edit-lat-${idx}"
+                value="${b.lat.toFixed(6)}"
+                class="mt-0.5 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-bold text-white tabular-nums"
+              />
+            </label>
+            <label class="block">
+              <span class="text-[11px] text-slate-400">경도 (Lng)</span>
+              <input
+                type="number"
+                step="0.000001"
+                id="edit-lng-${idx}"
+                value="${b.lng.toFixed(6)}"
+                class="mt-0.5 w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-bold text-white tabular-nums"
+              />
+            </label>
+          </div>
+        `;
+        el.modalCoordInputs.appendChild(row);
+      });
+      el.coordModal.classList.remove('hidden');
+    }
+
+    function saveBuoyCoordsFromModal() {
+      const updated = state.buoys.map((b, idx) => {
+        const latVal = parseFloat(document.getElementById(`edit-lat-${idx}`).value);
+        const lngVal = parseFloat(document.getElementById(`edit-lng-${idx}`).value);
+        return {
+          ...b,
+          lat: Number.isFinite(latVal) ? latVal : b.lat,
+          lng: Number.isFinite(lngVal) ? lngVal : b.lng
+        };
+      });
+
+      state.buoys = updated;
+      el.coordModal.classList.add('hidden');
+      renderBuoyCards();
+      drawZoneAndBuoysOnMap();
+      fitZoneView();
+
+      if (state.currentFix) {
+        updateGpsUi(state.currentFix);
+      }
+      showToast('부이 좌표가 업데이트되었습니다.', 'success');
+    }
+
+    /**
+     * Geolocation watchPosition 시작
+     */
+    function startGeolocationWatch() {
+      if (!navigator.geolocation) {
+        el.envBannerText.innerHTML =
+          '이 브라우저는 <strong>Geolocation API</strong>를 지원하지 않습니다. Chrome 또는 Safari 최신 버전을 사용해 주세요.';
+        el.envBanner.classList.remove('hidden');
+        showToast('이 기기/브라우저에서 GPS를 사용할 수 없습니다.', 'error');
+        return;
+      }
+
+      if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+        el.envBannerText.innerHTML =
+          '<strong>보안 연결(HTTPS) 안내:</strong> 현재 비보안(HTTP/파일) 환경이라 모바일 브라우저에서 GPS 위치 권한이 차단될 수 있습니다. <strong>HTTPS</strong> 주소로 접속해 주세요.';
+        el.envBanner.classList.remove('hidden');
+      }
+
+      state.watchId = navigator.geolocation.watchPosition(
+        pos => {
+          const fix = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            speed: pos.coords.speed,
+            timestamp: pos.timestamp || Date.now()
+          };
+          state.currentFix = fix;
+          updateGpsUi(fix);
+
+          if (state.isRecording) {
+            recordTrackPoint(fix);
+          }
+        },
+        err => {
+          let msg = 'GPS 신호를 수신할 수 없습니다.';
+          if (err.code === 1) {
+            msg = '위치 권한이 거부되었습니다. 브라우저 설정에서 위치 접근을 [허용]으로 변경해 주세요.';
+          } else if (err.code === 2) {
+            msg = '현재 위치 정보를 확인할 수 없습니다. 개방된 해상/야외로 이동해 주세요.';
+          } else if (err.code === 3) {
+            msg = 'GPS 응답 시간이 초과되었습니다. 신호 수신을 재시도 중입니다.';
+          }
+          el.gpsSignalLabel.textContent = msg;
+          showToast(msg, 'warn');
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 1000,
+          timeout: 15000
+        }
+      );
+    }
+
+    // 이벤트 바인딩
+    function bindEvents() {
+      document.getElementById('btn-dismiss-banner').addEventListener('click', () => {
+        el.envBanner.classList.add('hidden');
+      });
+
+      document.getElementById('btn-close-toast').addEventListener('click', () => {
+        el.toastBox.classList.add('hidden');
+      });
+
+      el.btnStart.addEventListener('click', handleStart);
+      el.btnEnd.addEventListener('click', handleEnd);
+      el.btnReset.addEventListener('click', handleReset);
+
+      el.btnRecenterGps.addEventListener('click', () => {
+        if (!state.currentFix) {
+          showToast('아직 수신된 현재 GPS 위치가 없습니다.', 'warn');
+          return;
+        }
+        state.autoFollow = true;
+        if (map && state.mapReady && !state.offlineMode) {
+          map.setView([state.currentFix.lat, state.currentFix.lng], 19, { animate: true });
+        }
+        if (state.offlineMode) renderOfflineCanvas();
+        showToast('현재 GPS 위치로 지도를 이동했습니다.', 'info');
+      });
+
+      el.btnFitZone.addEventListener('click', () => {
+        state.autoFollow = false;
+        fitZoneView();
+      });
+
+      el.btnTileSatellite.addEventListener('click', () => switchTileLayer('satellite'));
+      el.btnTileOsm.addEventListener('click', () => switchTileLayer('osm'));
+
+      document.getElementById('btn-copy-all-buoys').addEventListener('click', () => {
+        const lines = state.buoys.map(b => `${b.short}: ${b.lat.toFixed(6)}, ${b.lng.toFixed(6)}`).join('\n');
+        copyTextToClipboard(lines, '부이 1~4 전체 좌표가 복사되었습니다.');
+      });
+
+      document.getElementById('btn-export-gpx').addEventListener('click', exportGPX);
+      document.getElementById('btn-export-csv').addEventListener('click', exportCSV);
+      document.getElementById('btn-export-json').addEventListener('click', exportJSON);
+
+      el.inputSeedKg.addEventListener('input', updateSeedCalculator);
+      el.inputMgPerSeed.addEventListener('input', updateSeedCalculator);
+      document.getElementById('btn-reset-seed-std').addEventListener('click', () => {
+        el.inputMgPerSeed.value = '7.33';
+        updateSeedCalculator();
+        showToast('1립당 습중량 기본값(7.33 mg/립)으로 복원되었습니다.', 'info');
+      });
+
+      document.getElementById('btn-open-coord-modal').addEventListener('click', openCoordModal);
+      document.getElementById('btn-close-coord-modal').addEventListener('click', () => {
+        el.coordModal.classList.add('hidden');
+      });
+      document.getElementById('btn-restore-default-buoys').addEventListener('click', () => {
+        state.buoys = DEFAULT_BUOYS.map(b => ({ ...b }));
+        openCoordModal();
+      });
+      document.getElementById('btn-save-buoys').addEventListener('click', saveBuoyCoordsFromModal);
+
+      window.addEventListener('resize', () => {
+        if (map && state.mapReady) {
+          map.invalidateSize();
+        }
+        if (state.offlineMode) {
+          renderOfflineCanvas();
+        }
+      });
+
+      window.addEventListener('offline', () => {
+        enableOfflineCanvasFallback('오프라인 상태가 감지되어 로컬 좌표 캔버스로 전환했습니다.');
+      });
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      renderBuoyCards();
+      updateSeedCalculator();
+      bindEvents();
+      initMap();
+      startGeolocationWatch();
+    });
+  </script>
+</body>
+</html>
